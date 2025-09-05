@@ -41,8 +41,8 @@ class ElevenLabsRealtimeService {
     if (_audioSessionReady) return;
     try {
       await _player.setReleaseMode(ReleaseMode.stop);
-      // await _player.setPlayerMode(PlayerMode.lowLatency); // ← 이 줄 주석 처리
-      await _player.setPlayerMode(PlayerMode.mediaPlayer);    // ← 이 줄로 교체
+      // await _player.setPlayerMode(PlayerMode.lowLatency); // ← 지우기
+      await _player.setPlayerMode(PlayerMode.mediaPlayer);   // ← 안정 모드
       await _player.setVolume(1.0);
       _audioSessionReady = true;
       // ignore: avoid_print
@@ -289,12 +289,10 @@ class ElevenLabsRealtimeService {
         }
               // 1) 오디오 스트리밍 델타가 올 때 누적
         case 'response.audio.delta': {
-          final String? b64 = obj['delta'] as String? ?? obj['audio'] as String?;
+          final String? b64 = obj['delta'] as String?;
           if (b64 != null) {
-            final bytes = base64.decode(b64);
-            _pcmResponseBuffer.addAll(bytes);
-            AppLog.I.i('AUDIO Δ +${bytes.length}B (buf=${_pcmResponseBuffer.length})');
-            _scheduleFlush(); // 220ms 디바운스로 틱틱 재생
+            _pcmResponseBuffer.addAll(base64.decode(b64));
+            _scheduleFlush();
           }
           break;
         }
@@ -325,10 +323,10 @@ class ElevenLabsRealtimeService {
           break;
         }
               case 'agent_response': {
-          // 상태 필드 유무 상관없이 최소 1회는 보장 재생
+          // 상태 유무와 무관하게 한 번은 재생 보장
           _audioDebounce?.cancel();
           _audioDebounce = null;
-          _playAccumulatedPcm();
+          _playAccumulatedPcm();               // await 없이 트리거
           conversationStatus.value = '에이전트 응답 생성 중...';
           break;
         }
@@ -365,14 +363,14 @@ class ElevenLabsRealtimeService {
     }
   }
 
-  // 🔧 디바운스 재생 스케줄링 (최초 1번만 예약)
+  // 🔧 디바운스 재생 스케줄링
   void _scheduleFlush() {
-    if (_audioDebounce != null) return;       // 이미 예약되어 있으면 그대로 둔다
+    if (_audioDebounce != null) return; // 이미 예약되어 있으면 유지
     _audioDebounce = Timer(const Duration(milliseconds: 200), () async {
-      _audioDebounce = null;                   // 타이머 소멸
-      await _playAccumulatedPcm();             // 누적분 재생
-      if (_pcmResponseBuffer.isNotEmpty) {     // 아직 남아있다면 다시 예약(연속 재생)
-        _scheduleFlush();
+      _audioDebounce = null;
+      await _playAccumulatedPcm();       // 누적분 재생
+      if (_pcmResponseBuffer.isNotEmpty) {
+        _scheduleFlush();                // 아직 남았으면 다시 예약
       }
     });
   }
@@ -414,13 +412,11 @@ class ElevenLabsRealtimeService {
 
   void _safeSend(Map<String, dynamic> data) {
     try {
-      if (!data.containsKey('type')) {
-        AppLog.I.e('send without type: $data'); // 어디서 보내는지 바로 보이게
-        return;
-      }
       final String payload = jsonEncode(data);
       lastEvent.value = 'send: $payload';
-      AppLog.I.wsOut(data['type'].toString());
+      // 로그 추가
+      final t = (data['type'] ?? 'unknown').toString();
+      AppLog.I.wsOut(t);
       _channel?.sink.add(payload);
     } catch (e) {
       AppLog.I.e('Send error: $e');
