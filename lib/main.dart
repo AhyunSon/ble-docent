@@ -145,6 +145,39 @@ class _MyHomePageState extends State<MyHomePage> {
     }
   }
 
+  Future<void> _reconnect() async {
+    try {
+      // ignore: avoid_print
+      print('Reconnecting...');
+      await _svc.disconnect();
+      await Future.delayed(const Duration(milliseconds: 500)); // 잠시 대기
+      await _svc.connect();
+      // ignore: avoid_print
+      print('Reconnection attempt completed');
+    } catch (e) {
+      // ignore: avoid_print
+      print('Reconnection failed: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('재연결 실패: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _disconnect() async {
+    try {
+      // ignore: avoid_print
+      print('Disconnecting...');
+      await _svc.disconnect();
+      // ignore: avoid_print
+      print('Disconnected');
+    } catch (e) {
+      // ignore: avoid_print
+      print('Disconnect error: $e');
+    }
+  }
+
   Future<void> _toggleRecord() async {
     // ignore: avoid_print
     print('_toggleRecord called, current _isRecording: $_isRecording');
@@ -158,6 +191,7 @@ class _MyHomePageState extends State<MyHomePage> {
         return;
       }
       _svc.clearInputBuffer();
+      _svc.setMicActive(true);   // 말하기 시작 → 로컬 재생 즉시 중단
       try {
         final stream = await _recorder.startStream(const RecordConfig(
           encoder: AudioEncoder.pcm16bits,
@@ -186,6 +220,7 @@ class _MyHomePageState extends State<MyHomePage> {
         await _recorder.stop();
         await _micStreamSub?.cancel();
         _micStreamSub = null;
+        _svc.setMicActive(false);  // 말하기 끝
         setState(() {
           _isRecording = false;
         });
@@ -307,6 +342,31 @@ class _MyHomePageState extends State<MyHomePage> {
                 ),
               ],
             ),
+            const SizedBox(height: 8),
+            
+            // Connection Controls
+            ValueListenableBuilder<bool>(
+              valueListenable: _svc.connectionReady,
+              builder: (context, ready, _) => Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  ElevatedButton(
+                    onPressed: ready ? null : _reconnect,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: ready ? Colors.grey : Colors.blue,
+                    ),
+                    child: Text(ready ? 'Connected' : 'Reconnect'),
+                  ),
+                  ElevatedButton(
+                    onPressed: ready ? _disconnect : null,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: ready ? Colors.red : Colors.grey,
+                    ),
+                    child: const Text('Disconnect'),
+                  ),
+                ],
+              ),
+            ),
             const SizedBox(height: 16),
             
             // Last Event Log
@@ -349,13 +409,10 @@ class _MyHomePageState extends State<MyHomePage> {
           ],
         ),
       ),
-      floatingActionButton: ValueListenableBuilder<bool>(
-        valueListenable: _svc.connectionReady,
-        builder: (context, ready, _) => FloatingActionButton.extended(
-          onPressed: ready ? _toggleRecord : null,
-          icon: Icon(_isRecording ? Icons.stop : Icons.mic),
-          label: Text(_isRecording ? 'Stop & Send' : 'Start'),
-        ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _toggleRecord, // 연결 상태와 관계없이 항상 활성화
+        icon: Icon(_isRecording ? Icons.stop : Icons.mic),
+        label: Text(_isRecording ? 'Stop & Send' : 'Start'),
       ),
     );
   }

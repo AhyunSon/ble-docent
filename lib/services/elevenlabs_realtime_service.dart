@@ -30,6 +30,11 @@ class ElevenLabsRealtimeService {
   bool _audioSessionReady = false;
   int _negotiatedSr = 16000; // 협상된 샘플레이트 (기본값 16000)
   Timer? _audioDebounce; // 오디오 디바운스 타이머
+  
+  // 추가 필드
+  final List<Uint8List> _playQueue = [];
+  bool _isPlaying = false;
+  bool _micActive = false;
 
   final ValueNotifier<bool> connectionReady = ValueNotifier<bool>(false);
   final ValueNotifier<String?> connectionError = ValueNotifier<String?>(null);
@@ -41,9 +46,13 @@ class ElevenLabsRealtimeService {
     if (_audioSessionReady) return;
     try {
       await _player.setReleaseMode(ReleaseMode.stop);
-      // await _player.setPlayerMode(PlayerMode.lowLatency); // ← 지우기
-      await _player.setPlayerMode(PlayerMode.mediaPlayer);   // ← 안정 모드
+      await _player.setPlayerMode(PlayerMode.mediaPlayer); // ← 안정 모드
       await _player.setVolume(1.0);
+      // 재생 끝나면 다음 큐 자동 재생
+      _player.onPlayerComplete.listen((_) {
+        _isPlaying = false;
+        _startNextInQueue();
+      });
       _audioSessionReady = true;
       // ignore: avoid_print
       print('Audio session ready');
@@ -212,6 +221,21 @@ class ElevenLabsRealtimeService {
     _safeSend({'type': 'user_message', 'message': text});
   }
 
+  // UI에서 호출해 줄 메서드
+  void setMicActive(bool on) {
+    _micActive = on;
+    if (on) _clearPlayback(); // 말하기 시작하면 즉시 재생 중단 & 큐 비움
+  }
+
+  // 로컬 재생/대기 버퍼 비우기
+  void _clearPlayback() {
+    _audioDebounce?.cancel();
+    _audioDebounce = null;
+    _pcmResponseBuffer.clear();
+    _playQueue.clear();
+    try { _player.stop(); } catch (_) {}
+  }
+
   Future<String> _fetchSignedWsUrl() async {
     final Uri url = signedUrlEndpoint.replace(queryParameters: <String, String>{
       'agent_id': agentId,
@@ -289,6 +313,7 @@ class ElevenLabsRealtimeService {
         }
               // 1) 오디오 스트리밍 델타가 올 때 누적
         case 'response.audio.delta': {
+          if (_micActive) break; // 바지인 중엔 TTS 프레임 무시
           final String? b64 = obj['delta'] as String?;
           if (b64 != null) {
             _pcmResponseBuffer.addAll(base64.decode(b64));
@@ -306,6 +331,7 @@ class ElevenLabsRealtimeService {
           break;
         }
         case 'audio': {
+          if (_micActive) break; // 바지인 중엔 TTS 프레임 무시
           // 우선: audio_event.audio_base_64, 폴백: top-level 'audio'
           final evt = obj['audio_event'] as Map<String, dynamic>?;
           String? b64 = evt?['audio_base_64'] as String?;
@@ -391,22 +417,33 @@ class ElevenLabsRealtimeService {
 
   Future<void> _playAccumulatedPcm() async {
     if (_pcmResponseBuffer.isEmpty) return;
-    
     final wav = _wrapPcmAsWav(
       Uint8List.fromList(_pcmResponseBuffer),
-      sampleRate: _negotiatedSr,
-      numChannels: 1,
-      bitsPerSample: 16,
+      sampleRate: _negotiatedSr, numChannels: 1, bitsPerSample: 16,
     );
     _pcmResponseBuffer.clear();
+    _enqueueForPlayback(wav);
+  }
 
+  // 3) 큐 직렬 재생
+  void _enqueueForPlayback(Uint8List wav) {
+    _playQueue.add(wav);
+    if (!_isPlaying) _startNextInQueue();
+  }
+
+  Future<void> _startNextInQueue() async {
+    if (_playQueue.isEmpty) { _isPlaying = false; return; }
+    _isPlaying = true;
+    final wav = _playQueue.removeAt(0);
     try {
-      await _player.stop();
-      await _player.setSourceBytes(wav);
+      await _player.setSourceBytes(wav);  // ← stop()로 갈아치우지 않음
       await _player.resume();
       AppLog.I.i('PLAY ${wav.length}B @$_negotiatedSr Hz');
     } catch (e) {
       AppLog.I.e('play err: $e');
+      _isPlaying = false;
+      // 실패해도 다음 큐 시도
+      _startNextInQueue();
     }
   }
 
